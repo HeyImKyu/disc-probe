@@ -1615,8 +1615,9 @@ def _run() -> bool:
         _tests_folder(c)
         _efmplus(c)
         _tiles(c)
-        from . import cd_selftest
+        from . import cd_selftest, holo_selftest
         cd_selftest.run(c)
+        holo_selftest.run(c)
     try:
         from . import scan_selftest
     except ImportError as e:
