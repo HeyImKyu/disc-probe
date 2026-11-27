@@ -891,6 +891,124 @@ def cmd_image(args):
     _image_ready(args, prev, design, files)
 
 
+def cmd_holo_new(args):
+    from . import holo
+    project = holo.new_project(
+        args.model, args.views,
+        arc={"start_deg": args.start_deg, "end_deg": args.end_deg},
+        focus={"focus_mm": args.focus_mm, "parallax_mm": args.parallax_mm},
+        placement={"size_mm": args.size_mm},
+        render={"size_px": args.size_px},
+        disc={"dark": args.dark, "light": args.light, "neutral": args.neutral},
+        encode={"channel_map": args.channel_map, "seed": args.seed},
+    )
+    try:
+        holo.save(project, args.output)
+    except ValueError as e:
+        sys.exit(str(e))
+    print(f"Saved holo project: {os.path.abspath(args.output)}")
+    print(f"Project sha256: {holo.project_sha256(project)}")
+    print(i18n.tr("Next: holo render, then holo preview; check the views before writing an ISO."))
+
+
+def cmd_holo_render(args):
+    from . import holo, holorender
+    try:
+        project = holo.load(args.project)
+    except ValueError as e:
+        sys.exit(str(e))
+    if args.output:
+        project["output"]["views_dir"] = args.output
+    if args.size_px:
+        project["render"]["size_px"] = args.size_px
+    try:
+        holorender.render_views(project)
+    except ValueError as e:
+        sys.exit(str(e))
+    print(f"Views: {os.path.abspath(project['output']['views_dir'])}")
+    print(i18n.tr("Check the contact sheet before writing an ISO or burning a disc."))
+
+
+def cmd_holo_preview(args):
+    from . import holosim, holo
+    try:
+        project = holo.load(args.project)
+    except ValueError as e:
+        sys.exit(str(e))
+    if args.views_dir:
+        project["output"]["views_dir"] = args.views_dir
+    if args.output:
+        project["output"]["preview_dir"] = args.output
+    try:
+        paths = holosim.preview(project)
+    except (ValueError, OSError) as e:
+        sys.exit(str(e))
+    print(f"Tilt sheet: {os.path.abspath(paths['tilt_sheet'])}")
+    print(f"Contact sheet: {os.path.abspath(paths['contact_sheet'])}")
+    print(f"Disc placement: {os.path.abspath(paths['placement'])}")
+    print(i18n.tr("Prediction from rendered views, not a burned disc; real DVD-RW channels may differ."))
+
+
+def cmd_holo_iso(args):
+    from . import holo, holoencode, holorender, holosim, imagedisc
+    try:
+        project = holo.load(args.project)
+    except ValueError as e:
+        sys.exit(str(e))
+    if project["disc"]["media"] != "dvd":
+        sys.exit("the holo writer makes DVD images only")
+    fit = _geo_fit(args, "dvd")
+    _require_fit_media(args, fit)
+    _refuse_audio_fit(fit)
+    _warn_other_run(args, fit)
+    u, v, bit = fit["u"], fit["v"], fit["bit_nm_assumed"]
+    r_max = args.r_max if args.r_max is not None else project["disc"]["r_max_mm"]
+    project["disc"]["r_max_mm"] = r_max
+    total = min(imagedisc.sectors_to_radius(u, v, bit, r_max + 0.6), 2295104)
+    lead = 0
+    if args.random_below_mm:
+        if args.random_below_mm >= r_max:
+            sys.exit("--random-below-mm must be smaller than the drawing's outer radius")
+        lead = min(imagedisc.sectors_to_radius(u, v, bit, args.random_below_mm), total)
+    output = args.output or project["output"]["iso"]
+    disc = project["disc"]
+    encode = project["encode"]
+    correction = imagedisc.load_correction(args.correction) if args.correction else None
+    print(f"{project['views']} views, geometry u {u:.3f}, v {v:.7f} from {args.geo}; {total} sectors")
+    try:
+        images = holorender.render_views(project)
+        masks = holo.packed_masks(project, images)
+        holosim.preview(project, images)
+        with ui.writing(output, total) as log:
+            spec = holoencode.write_holo_iso(
+                output, masks, u, v, bit, total, project=project, dark=disc["dark"],
+                light=disc["light"], neutral=disc["neutral"], correction=correction, log=log,
+                lead_lba=lead, media="dvd", channel_map=encode["channel_map"],
+                seed=encode["seed"], lane_rotation=encode["lane_rotation"],
+                unused_lane=encode["unused_lane"],
+                meta={"geometry_from": os.path.abspath(args.geo),
+                      "correction": os.path.abspath(args.correction) if args.correction else None})
+    except ValueError as e:
+        sys.exit(str(e))
+    with ui.busy("Checking what was written..."):
+        problems = holoencode.verify_holo_iso(
+            output, masks, u, v, bit, total, dark=disc["dark"], light=disc["light"],
+            neutral=disc["neutral"], samples=args.samples, correction=correction,
+            lead_lba=lead, channel_map=encode["channel_map"], seed=3, bank_seed=encode["seed"],
+            lane_rotation=encode["lane_rotation"], unused_lane=encode["unused_lane"])
+    print("Verified: sampled sectors match the composed views" if not problems else
+          "VERIFY FAILED: " + "; ".join(problems[:5]))
+    folder = project["output"]["preview_dir"]
+    files = (f"Spec: {os.path.abspath(spec)}\n"
+             f"Tilt sheet: {os.path.abspath(os.path.join(folder, 'tilt_sheet.png'))}\n"
+             f"Disc placement: {os.path.abspath(os.path.join(folder, 'placement.png'))}")
+    if problems:
+        print(files)
+        sys.exit(1)
+    print(files)
+    ui.burn_warning()
+
+
 def cmd_gridscan(args):
     from . import gridscan, imagedisc
     design = imagedisc.grid_design(r_min=26.0 if args.media == "cd" else 24.5,
@@ -1510,6 +1628,11 @@ class _Parser(argparse.ArgumentParser):
         if ui.term().interactive:
             argv, commands = _Parser.argv, _Parser.commands
             parser = commands.get(argv[0], self) if argv else self
+            if argv[:1] == ["holo"] and len(argv) > 1:
+                for action in parser._actions:
+                    if isinstance(action, argparse._SubParsersAction) and argv[1] in action.choices:
+                        parser = action.choices[argv[1]]
+                        break
             hint = guide.parser_hint(message, argv, commands, parser._option_string_actions)
         self.print_usage(sys.stderr)
         self.exit(2, f"{self.prog}: error: {message}\n" + (f"{hint}\n" if hint else ""))
@@ -1537,8 +1660,8 @@ def _speed(text: str):
 COMMAND_GROUPS = (
     ("Start here", ("menu", "guide", "tutorial", "selftest", "list")),
     ("Measure a disc", ("info", "timing", "geo", "results")),
-    ("Make a disc image", ("random", "edit", "image", "simulate", "tiles", "beacons", "rings", "calib", "spokes",
-                           "calibdisc")),
+    ("Make a disc image", ("random", "edit", "image", "holo", "simulate", "tiles", "beacons", "rings", "calib",
+                           "spokes", "calibdisc")),
     ("Read scans of burned discs", ("gridscan", "correction", "tilescan", "ringscan", "calscan", "scan")),
     ("Use elsewhere", ("disexport", "cdprobe")),
 )
@@ -1637,6 +1760,31 @@ examples:
   python -m discprobe image --media cd --geo latest --along-track-frames 206 --output iso/cd-grid.iso
 
 --geo takes a summary.json, a geo result folder, or `latest` (the newest complete real measurement).""",
+    "holo": """\
+DVD-RW multiview from a 3D model; this version does not make Blu-ray discs.
+examples:
+  python -m discprobe holo new --model models/character.glb --views 18 --output holo/project.json
+  python -m discprobe holo render --project holo/project.json
+  python -m discprobe holo preview --project holo/project.json
+  python -m discprobe holo iso --project holo/project.json --geo latest --output iso/holo.iso
+
+Burn a 2-view test first, then 4, then 8, then 18; see docs/HOLO.en.md for the caveats.""",
+    "holo new": """examples:
+  python -m discprobe holo new --model models/character.glb --views 18 --output holo/project.json
+
+The project records every setting; the model itself is read again when views are rendered.""",
+    "holo render": """examples:
+  python -m discprobe holo render --project holo/project.json
+
+Writes one PNG per viewpoint plus a contact sheet; no drive is needed.""",
+    "holo preview": """examples:
+  python -m discprobe holo preview --project holo/project.json
+
+Predicts tilt views and disc placement from the rendered images, not from a burned disc.""",
+    "holo iso": """examples:
+  python -m discprobe holo iso --project holo/project.json --geo latest --output iso/holo.iso
+
+Uses the measured DVD geometry, verifies sampled sectors and writes .image.json beside the ISO.""",
     "disexport": """\
 examples:
   python -m discprobe disexport --geo latest --sectors <sectors> --r-min 25.8 --r-max 54.4 --output dis_preset.json
@@ -1885,6 +2033,51 @@ def _build_parser():
                     "e.g. A5 92 8B00 RND MIX:92,4F")
     sp.set_defaults(func=cmd_image)
 
+    sp = sub.add_parser("holo", help="make a DVD multiview ISO from a 3D model (2 to 18 views)")
+    hsub = sp.add_subparsers(dest="holo_action", required=True, metavar="<action>", prog=guide.PROG + " holo")
+
+    sp_new = hsub.add_parser("new", help="write a reproducible multiview project JSON")
+    sp_new.add_argument("--model", required=True, help="3D model: a .glb, .gltf or .obj file")
+    sp_new.add_argument("--views", type=int, default=18,
+                        help="number of viewpoints, 2 to 18; 2, 4, 8 and 18 are the calibrated test counts")
+    sp_new.add_argument("--output", default="holo/project.json", help="project JSON to write")
+    sp_new.add_argument("--start-deg", type=float, help="first camera angle on the horizontal arc (default -35)")
+    sp_new.add_argument("--end-deg", type=float, help="last camera angle on the horizontal arc (default +35)")
+    sp_new.add_argument("--size-mm", type=float, help="side of the model's view on the disc, in mm (default 92)")
+    sp_new.add_argument("--focus-mm", type=float, help="focus shift in mm; positive is toward the viewer")
+    sp_new.add_argument("--parallax-mm", type=float, help="left-to-right shift across the arc, in mm (default 12)")
+    sp_new.add_argument("--size-px", type=int, help="side of each rendered view in pixels (default 1024)")
+    sp_new.add_argument("--dark", help="dark texture, e.g. A5")
+    sp_new.add_argument("--light", help="light texture, e.g. B9")
+    sp_new.add_argument("--neutral", help="texture for unused byte lanes, e.g. AA")
+    sp_new.add_argument("--channel-map", choices=("auto", "lane", "banked"),
+                        help="byte lanes: auto uses fixed lanes to 16 views and banks 17-18")
+    sp_new.add_argument("--seed", type=int, help="seed for the banked view order (default 1)")
+    sp_new.set_defaults(func=cmd_holo_new)
+
+    sp_render = hsub.add_parser("render", help="render the project's viewpoints and a contact sheet")
+    sp_render.add_argument("--project", required=True, help="holo project JSON written by holo new")
+    sp_render.add_argument("--output", dest="views_dir", help="folder for view PNGs (default: from the project)")
+    sp_render.add_argument("--size-px", type=int, help="override the render size in pixels")
+    sp_render.set_defaults(func=cmd_holo_render)
+
+    sp_preview = hsub.add_parser("preview", help="predict and inspect views before burning")
+    sp_preview.add_argument("--project", required=True, help="holo project JSON written by holo new")
+    sp_preview.add_argument("--views-dir", help="folder of rendered view PNGs (default: from the project)")
+    sp_preview.add_argument("--output", dest="preview_dir", help="folder for preview PNGs (default: from the project)")
+    sp_preview.set_defaults(func=cmd_holo_preview)
+
+    sp_iso = hsub.add_parser("iso", help="write and check a DVD multiview ISO")
+    sp_iso.add_argument("--project", required=True, help="holo project JSON written by holo new")
+    sp_iso.add_argument("--geo", required=True, help="summary.json of a geo run, its folder, latest, or pick to choose")
+    sp_iso.add_argument("--output", help="ISO to write (default: from the project)")
+    sp_iso.add_argument("--correction", help="angle-correction file (phi(r) measured on a burned grid)")
+    sp_iso.add_argument("--r-max", type=float, help="outer radius in mm (default: from the project)")
+    sp_iso.add_argument("--random-below-mm", type=float, default=0.0,
+                        help="random data inside this radius, before the views (helps a drive that fails at LBA 0)")
+    sp_iso.add_argument("--samples", type=int, default=300, help="how many sectors to check after writing")
+    sp_iso.set_defaults(func=cmd_holo_iso)
+
     sp = sub.add_parser("tiles", help="write a self-locating texture palette target (IDs + swatches in every tile)")
     sp.add_argument("--geo", required=True, help="summary.json of a geo run, its folder, latest, or pick to choose")
     sp.add_argument("--output", default="iso/tiles.iso")
@@ -2061,6 +2254,17 @@ def _build_parser():
             parser.epilog = parser.epilog.replace("--drive E:", "--drive /dev/sr0").replace("geo-E-", "geo-sr0-")
             if name == "random":
                 parser.epilog = "\n".join(parser.epilog.splitlines()[:-1] + [*map(i18n.tr, guide.burn_steps("iso/random.iso")), i18n.tr("Then run timing on it.")])
+        if name == "holo":
+            for action in parser._actions:
+                if not isinstance(action, argparse._SubParsersAction):
+                    continue
+                child_helps = {a.dest: tr(a.help) for a in action._choices_actions}
+                for child_name, child in action.choices.items():
+                    child.description = child_helps[child_name]
+                    key = f"holo {child_name}"
+                    child.epilog = i18n.block(key, EXAMPLES.get(key))
+                    child.formatter_class = argparse.RawDescriptionHelpFormatter
+                    i18n.localize_parser(child)
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
         i18n.localize_parser(parser)
     p.description = tr(p.description) + "\n\n" + "\n\n".join(

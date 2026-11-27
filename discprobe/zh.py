@@ -1072,6 +1072,40 @@ TEXT = {
     "about a minute": "约一分钟",
     "Burn the ISO on a blank from the batch you measured, then look at the data side in the dark.": "把 ISO 刻到同批空盘上，然后在暗处看数据面。",
     "as long as your burner takes": "取决于你的刻录软件",
+
+    "make a DVD multiview ISO from a 3D model (2 to 18 views)": "用 3D 模型生成 DVD 多视角镜像（2 到 18 个视角）",
+    "write a reproducible multiview project JSON": "写一份可复现的多视角工程 JSON",
+    "render the project's viewpoints and a contact sheet": "渲染工程里的各个视角和一张联系图",
+    "predict and inspect views before burning": "刻盘前预测并查看各个视角",
+    "write and check a DVD multiview ISO": "写入并校验 DVD 多视角镜像",
+    "3D model: a .glb, .gltf or .obj file": "3D 模型：.glb、.gltf 或 .obj 文件",
+    "number of viewpoints, 2 to 18; 2, 4, 8 and 18 are the calibrated test counts": "视角数，2 到 18；2、4、8 和 18 是校准过的测试档位",
+    "project JSON to write": "要写出的工程 JSON",
+    "first camera angle on the horizontal arc (default -35)": "水平弧线的第一个相机角度（默认 -35）",
+    "last camera angle on the horizontal arc (default +35)": "水平弧线的最后一个相机角度（默认 +35）",
+    "side of the model's view on the disc, in mm (default 92)": "模型的视图在盘面上的边长，单位 mm（默认 92）",
+    "focus shift in mm; positive is toward the viewer": "焦平面位移，单位 mm；正数表示朝观察者方向",
+    "left-to-right shift across the arc, in mm (default 12)": "沿弧线的左右位移，单位 mm（默认 12）",
+    "side of each rendered view in pixels (default 1024)": "每个视图的边长，单位像素（默认 1024）",
+    "dark texture, e.g. A5": "深色纹理，例如 A5",
+    "light texture, e.g. B9": "浅色纹理，例如 B9",
+    "texture for unused byte lanes, e.g. AA": "未使用字节通道的纹理，例如 AA",
+    "byte lanes: auto uses fixed lanes to 16 views and banks 17-18": "字节通道：auto 对前 16 个视角固定分配，第 17-18 个视角轮换分组",
+    "seed for the banked view order (default 1)": "分组轮换的随机种子（默认 1）",
+    "holo project JSON written by holo new": "holo new 写出的工程 JSON",
+    "folder for view PNGs (default: from the project)": "视图 PNG 的文件夹（默认取自工程）",
+    "override the render size in pixels": "覆盖渲染边长（像素）",
+    "folder of rendered view PNGs (default: from the project)": "已渲染视图 PNG 的文件夹（默认取自工程）",
+    "folder for preview PNGs (default: from the project)": "预览 PNG 的文件夹（默认取自工程）",
+    "summary.json of a geo run, its folder, latest, or pick to choose": "geo 结果的 summary.json、结果文件夹、latest，或 pick 手动选择",
+    "ISO to write (default: from the project)": "要写出的 ISO（默认取自工程）",
+    "angle-correction file (phi(r) measured on a burned grid)": "角度修正文件（在刻好的网格盘上测得的 phi(r)）",
+    "outer radius in mm (default: from the project)": "外半径，单位 mm（默认取自工程）",
+    "random data inside this radius, before the views (helps a drive that fails at LBA 0)": "这个半径以内先写随机数据，再写视角（有些光驱从 LBA 0 开始写会失败）",
+    "how many sectors to check after writing": "写完后抽查多少个扇区",
+    "Next: holo render, then holo preview; check the views before writing an ISO.": "下一步：holo render，然后 holo preview；写 ISO 前先检查视图。",
+    "Check the contact sheet before writing an ISO or burning a disc.": "写 ISO 或刻盘前，请先查看联系图。",
+    "Prediction from rendered views, not a burned disc; real DVD-RW channels may differ.": "这是根据渲染视图做的预测，不是实刻盘；真实 DVD-RW 的通道响应可能不同。",
 }
 
 BLOCKS = {
@@ -1158,6 +1192,35 @@ DiscImageStudio 刻的 CD 图（一条音轨）：同一条命令直接测这张
   python -m discprobe image --media cd --geo latest --along-track-frames 206 --output iso/cd-grid.iso
 
 --geo 可以写 summary.json、geo 结果文件夹、latest（最新一次可靠的真实测量），或 pick（手动选）。""",
+    "holo": """\
+这一版只做 DVD-RW 多视角，不做蓝光。
+例子：
+  python -m discprobe holo new --model models/character.glb --views 18 --output holo/project.json
+  python -m discprobe holo render --project holo/project.json
+  python -m discprobe holo preview --project holo/project.json
+  python -m discprobe holo iso --project holo/project.json --geo latest --output iso/holo.iso
+
+先刻 2 视角测试盘，再试 4、8、18；注意事项见 docs/HOLO.en.md。""",
+    "holo new": """\
+例子：
+  python -m discprobe holo new --model models/character.glb --views 18 --output holo/project.json
+
+工程会记下所有设置；渲染时会重新读取模型本身。""",
+    "holo render": """\
+例子：
+  python -m discprobe holo render --project holo/project.json
+
+写出每个视角的 PNG 和一张联系图，不需要光驱。""",
+    "holo preview": """\
+例子：
+  python -m discprobe holo preview --project holo/project.json
+
+根据渲染图预测倾斜视角和盘面摆放，不是实刻盘的照片。""",
+    "holo iso": """\
+例子：
+  python -m discprobe holo iso --project holo/project.json --geo latest --output iso/holo.iso
+
+用测出的 DVD 几何写盘，抽查扇区，并在 ISO 旁写出 .image.json。""",
     "disexport": """\
 例子：
   python -m discprobe disexport --geo latest --sectors <sectors> --r-min 25.8 --r-max 54.4 --output dis_preset.json

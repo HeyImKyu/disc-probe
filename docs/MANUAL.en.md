@@ -537,6 +537,8 @@ Once the geometry has been measured from timing, it can be used directly to gene
 
 **Viewing advice:** The rainbow "pizza slices" are diffraction from the factory groove. View near the specular direction of a small, bright light source (with the light right next to your eye or camera), and the picture is visible across the whole disc. See [`KNOWLEDGE.md`](KNOWLEDGE.md) (in Chinese) §10 to §10f.
 
+**Multiview from a 3D model (`holo`):** `holo new|render|preview|iso` records a project, renders 2–18 viewpoints of a GLB/glTF or OBJ model on a horizontal arc, and writes a DVD-RW ISO with a byte-lane approximation of the multiview layout. It adds no hardware, GPU or Blender requirement and leaves `image` untouched. See [HOLO.en.md](HOLO.en.md) for the workflow, calibration order (2 → 4 → 8 → 18) and the DVD-RW/18-view caveats.
+
 ## CD-R: textures, timing and burning pictures
 
 `rings`, `random`, `timing`, `geo`, `image`, `tiles` and `gridscan` support `--media cd`; DVD remains the default.

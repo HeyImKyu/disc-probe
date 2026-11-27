@@ -8,6 +8,7 @@ Everything is keyed on `python -m discprobe`, and other uses of python keep the 
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ from .i18n import block, tr
 
 SHELLS = ("powershell", "bash", "zsh")
 PATH_DESTS = {"output", "sheet", "geo", "picture", "file", "design", "design_npy", "correction", "layout", "spec", "out", "rings_layout",
-              "refine_from", "output_dir", "image", "images", "scans", "phi"}
+              "refine_from", "output_dir", "image", "images", "scans", "phi", "model", "project", "views_dir", "preview_dir"}
 VALUE_HINTS = {"--geo": ("latest", "pick"), "--speed": ("4x", "8x", "16x", "24x", "keep")}
 POSITIONAL_VALUES = {"results": ("geo", "timing", "info")}
 MARKER = "# disc-probe Tab completion"
@@ -58,10 +59,27 @@ def _label(action) -> str:
     return tr("path") if action.dest in PATH_DESTS else tr("text")
 
 
+def _option_rows(parser) -> list[tuple[str, str, tuple, str, str]]:
+    rows = []
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for choice, child in zip(action._choices_actions, action.choices.values()):
+                if choice.help and choice.help != argparse.SUPPRESS:
+                    rows.append((choice.dest, "c", (), "", tr(choice.help)))
+            continue
+        help_text = (action.help or "").replace("%%", "%")
+        for flag in action.option_strings:
+            values = tuple(action.choices or VALUE_HINTS.get(flag, ()))
+            kind = "f" if action.nargs == 0 else "p" if action.dest in PATH_DESTS else "v"
+            rows.append((flag, kind, values, _label(action), help_text))
+    return rows
+
+
 def table(build_parser):
     """{command: [(word, kind, values, label, help)]}.
 
     kind: "c" a word, "f" an option without a value, "v" with a value, "p" with a path, where files may be offered.
+    Nested commands such as "holo new" get their own rows; "holo" lists the child words.
     """
     top, sub, _ = build_parser()
     rows = {"": [(a.dest, "c", (), "", tr(a.help)) for a in sub._choices_actions]}
@@ -71,13 +89,13 @@ def table(build_parser):
     rows[""] += shared + [("-h", "f", (), "", tr("show this help message and exit"))]
     for name, parser in sub.choices.items():
         rows[name] = [(value, "c", (), "", "") for value in POSITIONAL_VALUES.get(name, ())]
+        rows[name] += _option_rows(parser) + shared
         for action in parser._actions:
-            help_text = (action.help or "").replace("%%", "%")
-            for flag in action.option_strings:
-                values = tuple(action.choices or VALUE_HINTS.get(flag, ()))
-                kind = "f" if action.nargs == 0 else "p" if action.dest in PATH_DESTS else "v"
-                rows[name].append((flag, kind, values, _label(action), help_text))
-        rows[name] += shared
+            if not isinstance(action, argparse._SubParsersAction):
+                continue
+            for child_name, child in action.choices.items():
+                key = f"{name} {child_name}"
+                rows[key] = _option_rows(child) + [("-h", "f", (), "", tr("show this help message and exit"))]
     rows["completion"] = [(word, "c", (), "", "") for word in ("install", "uninstall") + SHELLS]
     return rows
 
@@ -110,12 +128,15 @@ Register-ArgumentCompleter -Native -CommandName python, python3, py -ScriptBlock
         }
         return
     }
-    $command = ''; $previous = ''
+    $command = ''; $subcommand = ''; $previous = ''
     for ($i = $start; $i -lt $items.Count; $i++) {
         if (-not $command -and $items[$i] -notlike '-*' -and $previous -ne '--lang') { $command = $items[$i] }
+        elseif ($command -eq 'holo' -and -not $subcommand -and $items[$i] -notlike '-*' -and $previous -ne '--lang') { $subcommand = $items[$i] }
         $previous = $items[$i]
     }
-    $rows = $global:DiscprobeCompletion[$command]
+    $key = if ($subcommand) { "$command $subcommand" } else { $command }
+    $rows = $global:DiscprobeCompletion[$key]
+    if (-not $rows -and $subcommand) { $rows = $global:DiscprobeCompletion[$command] }
     if (-not $rows) { return }
     $option = $null
     foreach ($row in $rows) {
@@ -185,7 +206,7 @@ def powershell(rows) -> str:
 BASH = r"""# disc-probe completion for bash and zsh, from `python -m discprobe completion`.
 # All the data is here, so pressing Tab never starts Python. Generate it again after an update.
 _discprobe_complete() {
-    local cur=${COMP_WORDS[COMP_CWORD]} previous= command= start=0 i word
+    local cur=${COMP_WORDS[COMP_CWORD]} previous= command= subcommand= key= start=0 i word
     for ((i = 1; i < COMP_CWORD - 1; i++)); do
         if [[ ${COMP_WORDS[i]} == -m && ${COMP_WORDS[i + 1]} == discprobe ]]; then start=$((i + 2)); break; fi
     done
@@ -203,9 +224,13 @@ _discprobe_complete() {
         case $word in :|=) continue ;; esac     # the shell splits E: and --speed=4x at these
         if [[ -z $command && $word != -* && $word != *[!a-z]* ]]; then
             case $previous in @VALUE_FLAGS@) ;; *) command=$word ;; esac
+        elif [[ $command == holo && -z $subcommand && $word != -* && $word != *[!a-z]* ]]; then
+            case $previous in @VALUE_FLAGS@) ;; *) subcommand=$word ;; esac
         fi
         previous=$word
     done
+    key=$command
+    [[ -z $subcommand ]] || key="$command $subcommand"
     local words=
     case $previous in
 @VALUES@
@@ -214,7 +239,7 @@ _discprobe_complete() {
         case $previous in @PATH_FLAGS@) return 0 ;; esac
         case $previous in @VALUE_FLAGS@) compopt +o default +o bashdefault 2>/dev/null; return 0 ;; esac    # not a file
         [[ -n $command && $cur != -* ]] || compopt +o default +o bashdefault 2>/dev/null                     # a typo is not a file
-        case $command in
+        case $key in
 @COMMANDS@
             *) return 0 ;;
         esac
@@ -238,7 +263,7 @@ def bash(rows) -> str:
                 if values:
                     choices[word] = values
     values = [f"        {flag}) words=\"{' '.join(v)}\" ;;" for flag, v in sorted(choices.items())]
-    commands = ["            " + (command or '""') + ') words="' + " ".join(e[0] for e in entries) + '" ;;'
+    commands = ["            '" + command.replace("'", "'\\''") + "') words=\"" + " ".join(e[0] for e in entries) + '" ;;'
                 for command, entries in rows.items()]
     return (BASH.replace("@VALUE_FLAGS@", "|".join(sorted(value_flags))).replace("@PATH_FLAGS@", "|".join(sorted(path_flags)))
             .replace("@VALUES@", "\n".join(values)).replace("@COMMANDS@", "\n".join(commands))) + BASH_TAIL

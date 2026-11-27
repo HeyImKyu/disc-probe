@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import struct
 import tempfile
+from unittest import mock
 
 import numpy as np
 
@@ -52,7 +54,7 @@ def _packed(value: int) -> np.ndarray:
 
 
 def run(c):
-    from . import holo, holoencode, holorender, imagedisc
+    from . import __main__ as cli, holo, holoencode, holorender, holosim, imagedisc
     from PIL import Image
 
     print("holo project: a reproducible multiview plan")
@@ -117,6 +119,13 @@ def run(c):
                 c.check(first.size == (64, 64) and first.mode == "L", f"{count}: the PNG is 64 x 64 grey")
             c.check(os.path.isfile(os.path.join(views_dir, "contact_sheet.png")),
                     f"{count}: a contact sheet is written")
+            if count == 2:
+                preview_dir = os.path.join(folder, "preview")
+                paths = holosim.preview(plan, images, preview_dir)
+                c.check(all(os.path.isfile(path) for path in paths.values())
+                        and os.path.basename(paths["tilt_sheet"]) == "tilt_sheet.png"
+                        and len([p for p in paths if p.startswith("view_")]) == count,
+                        "preview writes predicted views, a tilt sheet and disc placement")
         asymmetric = holorender.Mesh(
             np.array([[-1, -1, 0], [1, -1, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float64),
             np.array([(0, 1, 2), (0, 1, 3), (1, 2, 3), (0, 2, 3)], dtype=np.int64))
@@ -174,3 +183,49 @@ def run(c):
         c.check(os.path.getsize(path) == 64 * 2048, "the small ISO has the expected size")
         c.check(not holoencode.verify_holo_iso(path, [light, dark], u, v, bit_nm, 64, samples=8),
                 "sampled sectors descramble back to the composed lanes")
+
+    print("holo CLI: nested commands")
+    p, _, _ = cli._build_parser()
+    for argv, func in ((["holo", "new", "--model", "m.glb"], cli.cmd_holo_new),
+                       (["holo", "render", "--project", "p.json"], cli.cmd_holo_render),
+                       (["holo", "preview", "--project", "p.json"], cli.cmd_holo_preview),
+                       (["holo", "iso", "--project", "p.json", "--geo", "latest"], cli.cmd_holo_iso)):
+        args = p.parse_args(argv)
+        c.check(args.func is func, f"the CLI parses {' '.join(argv[:2])}")
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "project.json")
+        cli._main(["holo", "new", "--model", "models/character.glb", "--views", "4",
+                   "--size-px", "64", "--output", path])
+        saved = holo.load(path)
+        c.check(saved["views"] == 4 and saved["render"]["size_px"] == 64,
+                "holo new writes a project through the CLI")
+
+    print("holo CLI: ISO handler arguments")
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "project.json")
+        cli._main(["holo", "new", "--model", "models/character.glb", "--views", "2",
+                   "--size-px", "64", "--output", path])
+        plan = holo.load(path)
+        plan["output"]["preview_dir"] = os.path.join(folder, "preview")
+        holo.save(plan, path)
+        args = p.parse_args(["holo", "iso", "--project", path, "--geo", "latest",
+                             "--output", os.path.join(folder, "holo.iso"), "--samples", "7"])
+        fit = {"u": 180518.4692643996, "v": 5.591207637041575, "bit_nm_assumed": 133.3,
+               "media": "dvd"}
+        write = mock.Mock(return_value=os.path.join(folder, "holo.image.json"))
+        verify = mock.Mock(return_value=[])
+        quiet = contextlib.nullcontext()
+        with mock.patch.object(cli, "_geo_fit", return_value=fit), \
+                mock.patch.object(cli.ui, "writing", return_value=quiet), \
+                mock.patch.object(cli.ui, "busy", return_value=quiet), \
+                mock.patch.object(holorender, "render_views", return_value=[]), \
+                mock.patch.object(holo, "packed_masks", return_value=[]), \
+                mock.patch.object(holosim, "preview", return_value={}), \
+                mock.patch.object(holoencode, "write_holo_iso", write), \
+                mock.patch.object(holoencode, "verify_holo_iso", verify):
+            cli.cmd_holo_iso(args)
+        c.check(write.call_count == 1 and verify.call_count == 1,
+                "holo iso writes and verifies an ISO through the CLI")
+        call = verify.call_args.kwargs
+        c.check(call["samples"] == 7 and call["bank_seed"] == 1 and call["seed"] == 3,
+                "verification gets the sampling and bank seeds the writer used")

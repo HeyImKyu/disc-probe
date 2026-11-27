@@ -273,12 +273,23 @@ class Formatter(argparse.RawDescriptionHelpFormatter):
 
 
 def localize_parser(parser: argparse.ArgumentParser) -> None:
+    """Translate one parser and, for nested commands such as `holo`, everything below it."""
     if _lang != "zh":
         return
     parser.formatter_class = Formatter
     for action in parser._actions:
         if action.help and action.help is not argparse.SUPPRESS:
             action.help = tr(action.help)
+        if isinstance(action, argparse._SubParsersAction):
+            for choice in action._choices_actions:
+                if choice.help and choice.help is not argparse.SUPPRESS:
+                    choice.help = tr(choice.help)
+            for child in action.choices.values():
+                if child.description:
+                    child.description = tr(child.description)
+                if child.epilog:
+                    child.epilog = tr(child.epilog)
+                localize_parser(child)
     for group in parser._action_groups:
         if group.title:
             group.title = tr(group.title)
