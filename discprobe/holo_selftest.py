@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import struct
@@ -199,6 +200,24 @@ def run(c):
         saved = holo.load(path)
         c.check(saved["views"] == 4 and saved["render"]["size_px"] == 64,
                 "holo new writes a project through the CLI")
+
+    with tempfile.TemporaryDirectory() as folder:
+        model = os.path.join(folder, "model.obj")
+        _tiny_obj(model)
+        path = os.path.join(folder, "project.json")
+        views_dir = os.path.join(folder, "views")
+        preview_dir = os.path.join(folder, "preview")
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli._main(["holo", "new", "--model", model, "--views", "2",
+                       "--size-px", "64", "--output", path])
+            cli._main(["holo", "render", "--project", path, "--output", views_dir])
+            cli._main(["holo", "preview", "--project", path, "--views-dir", views_dir,
+                       "--output", preview_dir])
+        c.check(os.path.isfile(os.path.join(views_dir, "view_00.png"))
+                and os.path.isfile(os.path.join(views_dir, "contact_sheet.png"))
+                and os.path.isfile(os.path.join(preview_dir, "tilt_sheet.png"))
+                and os.path.isfile(os.path.join(preview_dir, "placement.png")),
+                "holo render and preview run through the CLI")
 
     print("holo CLI: ISO handler arguments")
     with tempfile.TemporaryDirectory() as folder:

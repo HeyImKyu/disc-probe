@@ -917,8 +917,8 @@ def cmd_holo_render(args):
         project = holo.load(args.project)
     except ValueError as e:
         sys.exit(str(e))
-    if args.output:
-        project["output"]["views_dir"] = args.output
+    if args.views_dir:
+        project["output"]["views_dir"] = args.views_dir
     if args.size_px:
         project["render"]["size_px"] = args.size_px
     try:
@@ -937,8 +937,8 @@ def cmd_holo_preview(args):
         sys.exit(str(e))
     if args.views_dir:
         project["output"]["views_dir"] = args.views_dir
-    if args.output:
-        project["output"]["preview_dir"] = args.output
+    if args.preview_dir:
+        project["output"]["preview_dir"] = args.preview_dir
     try:
         paths = holosim.preview(project)
     except (ValueError, OSError) as e:
