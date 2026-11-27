@@ -9,6 +9,8 @@ import tempfile
 
 import numpy as np
 
+from . import imagedisc
+
 
 def _tiny_obj(path: str) -> None:
     with open(path, "w", encoding="utf-8") as fh:
@@ -45,8 +47,12 @@ def _tiny_glb(path: str) -> None:
         fh.write(binary)
 
 
+def _packed(value: int) -> np.ndarray:
+    return np.full((imagedisc.SIZE, imagedisc.SIZE // 8), value, dtype=np.uint8)
+
+
 def run(c):
-    from . import holo, holorender, imagedisc
+    from . import holo, holoencode, holorender, imagedisc
     from PIL import Image
 
     print("holo project: a reproducible multiview plan")
@@ -137,3 +143,34 @@ def run(c):
         c.check("1024 x 1024" in str(e), "a view of the wrong size is refused clearly")
     else:
         c.check(False, "a view of the wrong size is refused clearly")
+
+    print("holo encoder: byte lanes, ISO and verification")
+    u, v, bit_nm = 180518.4692643996, 5.591207637041575, 133.3
+    light = np.zeros((6000, 6000 // 8), dtype=np.uint8)
+    dark = np.full((6000, 6000 // 8), 255, dtype=np.uint8)
+    group = holoencode.compose_groups([light, dark], u, v, bit_nm, 40, 1)[0]
+    c.check(group[0] == 0xB9 and group[1] == 0xA5 and (group[2:16] == 0xAA).all(),
+            "two views occupy the first two byte lanes, unused lanes stay neutral")
+    c.check(holoencode.lane_map(4) == [0, 1, 2, 3, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+            and holoencode.lane_map(8)[8] == -1,
+            "4 and 8 views use one fixed lane each")
+    seen = set()
+    for index in range(128):
+        seen.update(holoencode.lane_map(18, index))
+    c.check(seen == set(range(18)) and holoencode.lane_map(18, 0) != holoencode.lane_map(18, 1),
+            "banked mapping covers all 18 views across groups")
+    banked = holoencode.compose_groups([light] * 18, u, v, bit_nm, 40, 2,
+                                       channel_map="banked")
+    c.check(banked.shape == (2, 2048) and set(banked[0, :16]) == {0xB9},
+            "18 views compose without crashing")
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "holo.iso")
+        spec_path = holoencode.write_holo_iso(path, [light, dark], u, v, bit_nm, 64,
+                                             log=lambda *_: None)
+        with open(spec_path, encoding="utf-8") as fh:
+            spec = json.load(fh)
+        c.check(spec["kind"] == "dvd-holo" and spec["view_count"] == 2
+                and spec["total_sectors"] == 64, "the ISO writes a hologram spec")
+        c.check(os.path.getsize(path) == 64 * 2048, "the small ISO has the expected size")
+        c.check(not holoencode.verify_holo_iso(path, [light, dark], u, v, bit_nm, 64, samples=8),
+                "sampled sectors descramble back to the composed lanes")
